@@ -5,14 +5,14 @@
 ### Objective
 Build a **standalone, polymorphic offensive security enumeration binary** in **C#** that embeds a **Python runtime** using .NET interoperability (`Python.Runtime.dll` / Python.NET) and ships a self-contained Python distribution alongside the executable. The binary replicates **5 Seatbelt-style host enumeration functionalities**, selecting **C# or Python** per task based on **OPSEC friendliness** and reduced noise.
 
-### Current Status (4 of 5 Features Implemented)
-| # | Seatbelt Equivalent | File | Class | Implementation Style | Status |
-|---|---|---|---|---|---|
-| 1 | `OSInfo` | [Lib/OSInfo.cs](file:///Users/jithendra/projects/offsec-project/Lib/OSInfo.cs) | `OSInfo` | **Hybrid (C# data collection + Python.NET script)** | Completed |
-| 2 | `CredEnum` | [Lib/CredEnum.cs](file:///Users/jithendra/projects/offsec-project/Lib/CredEnum.cs) | `CredEnum` | **Pure C# (Win32 P/Invoke `advapi32.dll`)** | Completed |
-| 3 | `PuttySessions` | [Lib/PuttySessions.cs](file:///Users/jithendra/projects/offsec-project/Lib/PuttySessions.cs) | `PuttySessionsEnum` | **Pure C# (`Microsoft.Win32` Registry)** | Completed |
-| 4 | `PowershellHistory` | [Lib/PowershellHistoryEnum.cs](file:///Users/jithendra/projects/offsec-project/Lib/PowershellHistoryEnum.cs) | `PowershellHistoryEnum` | **Pure C# (`System.IO` FileStream)** | Completed |
-| 5 | *Pending Feature* | *TBD* | *TBD* | *TBD* | Not yet added |
+### Current Status (5 of 5 Features Implemented)
+| # | Seatbelt Equivalent | CLI Command | File | Class | Implementation Style | Status |
+|---|---|---|---|---|---|---|
+| 1 | `OSInfo` | `OSInfo` | [Lib/OSInfo.cs](file:///Users/jithendra/projects/offsec-project/Lib/OSInfo.cs) | `OSInfo` | **Hybrid (C# data collection + Python.NET script)** | Completed |
+| 2 | `CredEnum` | `CredEnum` | [Lib/CredEnum.cs](file:///Users/jithendra/projects/offsec-project/Lib/CredEnum.cs) | `CredEnum` | **Pure C# (Win32 P/Invoke `advapi32.dll`)** | Completed |
+| 3 | `PuttySessions` | `PuttySessionsEnum` | [Lib/PuttySessions.cs](file:///Users/jithendra/projects/offsec-project/Lib/PuttySessions.cs) | `PuttySessionsEnum` | **Pure C# (`Microsoft.Win32` Registry)** | Completed |
+| 4 | `PowershellHistory` | `PowershellHistoryEnum` | [Lib/PowershellHistoryEnum.cs](file:///Users/jithendra/projects/offsec-project/Lib/PowershellHistoryEnum.cs) | `PowershellHistoryEnum` | **Pure C# (`System.IO` FileStream)** | Completed |
+| 5 | `EnvironmentVariables` | `EnvVars` | [Lib/EnvVars.cs](file:///Users/jithendra/projects/offsec-project/Lib/EnvVars.cs) | `EnvVars` | **Embedded Python (Python.NET `os.environ`)** | Completed |
 
 ---
 
@@ -20,8 +20,10 @@ Build a **standalone, polymorphic offensive security enumeration binary** in **C
 
 ```text
 offsec-project/
-├── Program.cs                     # Entry point: configures & initializes Python.NET, runs modules
+├── Program.cs                     # Entry point: CLI dispatch, Python.NET init/shutdown
 ├── Python.Runtime.dll             # Python.NET managed assembly (bridges .NET CLR <-> CPython)
+├── README.md                      # Project documentation and walkthrough
+├── screenshots/                   # Build and module execution output screenshots
 ├── Python/                        # Shipped standalone Windows CPython 3.13 runtime
 │   ├── python313.dll              # Core CPython 3.13 shared library loaded by Python.Runtime.dll
 │   ├── python3.dll                # Stable ABI wrapper DLL
@@ -36,58 +38,74 @@ offsec-project/
     ├── OSInfo.cs
     ├── CredEnum.cs
     ├── PuttySessions.cs
-    └── PowershellHistoryEnum.cs
+    ├── PowershellHistoryEnum.cs
+    └── EnvVars.cs
 ```
 
 ### How the Hybrid Execution Flow Works
-1. The compiled C# binary loads `Python.Runtime.dll` (managed .NET assembly).
-2. Before initializing the engine, `Program.Main()` points Python.NET to the bundled `Python\python313.dll` and sets `PythonHome` to the local `Python` folder—avoiding any dependency on a target machine having Python installed.
+1. `Program.Main(string[] args)` validates the requested command against a case-insensitive dispatch table before loading any Python runtime components.
+2. Only when a valid command is provided does the binary configure `Python.Runtime.dll` to load the bundled `Python\python313.dll` and set `PythonHome` to the local `Python` folder—avoiding any dependency on a target machine having Python installed.
 3. `PythonEngine.Initialize()` embeds CPython in-process inside the C# process (no child `python.exe` process is spawned, avoiding suspicious process-creation telemetry).
-4. Each enumeration module runs sequentially, and `PythonEngine.Shutdown()` cleanly tears down the embedded interpreter in a `finally` block.
+4. The selected enumeration module runs (`run()`), and `PythonEngine.Shutdown()` cleanly tears down the embedded interpreter in a `finally` block.
 
 ---
 
 ## 3. Step-by-Step Code Walkthrough
 
-### 3.1 Entry Point & Python Runtime Bootstrap — [Program.cs](file:///Users/jithendra/projects/offsec-project/Program.cs)
+### 3.1 Entry Point, CLI Dispatch & Python Runtime Bootstrap — [Program.cs](file:///Users/jithendra/projects/offsec-project/Program.cs)
 
-#### Step 1: Namespaces & Class Setup ([Program.cs](file:///Users/jithendra/projects/offsec-project/Program.cs#L1-L5))
+#### Step 1: Namespaces & Command Dispatch Table ([Program.cs](file:///Users/jithendra/projects/offsec-project/Program.cs#L1-L17))
 ```csharp
 using System;
+using System.Collections.Generic;
 using Python.Runtime;
 
-class Program {
-    static void Main() {
+class Program
+{
+    static void Main(string[] args)
+    {
+        var commands = new Dictionary<string, Action>(
+            StringComparer.OrdinalIgnoreCase)
+        {
+            { "OSInfo", OSInfo.Run },
+            { "CredEnum", CredEnum.Run },
+            { "PuttySessionsEnum", PuttySessionsEnum.Run },
+            { "PowershellHistoryEnum", PowershellHistoryEnum.Run },
+            { "EnvVars", EnvVars.Run }
+        };
 ```
-- Imports `Python.Runtime` from `Python.Runtime.dll` to access `Runtime`, `PythonEngine`, and `Py` APIs.
+- Imports `Python.Runtime` from `Python.Runtime.dll` to access `Runtime` and `PythonEngine`.
+- Maps each CLI command name to its module's `Run` delegate using `StringComparer.OrdinalIgnoreCase` so operators can invoke commands regardless of casing (e.g., `osinfo` or `OSInfo`).
 
-#### Step 2: Standalone Python Runtime Configuration ([Program.cs](file:///Users/jithendra/projects/offsec-project/Program.cs#L6-L9))
+#### Step 2: Argument Validation & Usage Help ([Program.cs](file:///Users/jithendra/projects/offsec-project/Program.cs#L19-L27))
+```csharp
+        Action run;
+
+        if (args.Length == 0 ||
+            !commands.TryGetValue(args[0], out run))
+        {
+            Console.WriteLine("Usage: Program.exe <command>\n");
+            Console.WriteLine(string.Join("\n", commands.Keys));
+            return;
+        }
+```
+- Checks whether at least one argument was supplied and matches a key in `commands`.
+- If missing or unknown, prints the usage banner and available commands, then exits immediately—**before** loading `python313.dll` or initializing the Python engine.
+
+#### Step 3: Standalone Python Runtime Configuration & Execution ([Program.cs](file:///Users/jithendra/projects/offsec-project/Program.cs#L29-L35))
 ```csharp
         Runtime.PythonDLL = @"Python\python313.dll";
         PythonEngine.PythonHome = @"Python";
-
         PythonEngine.Initialize();
+
+        try { run(); }
+        catch { }
+        finally { PythonEngine.Shutdown(); }
 ```
-- **`Runtime.PythonDLL`**: Explicitly tells Python.NET which native CPython DLL to load (`Python\python313.dll` relative to the working directory). This prevents Python.NET from searching system `PATH` or failing on hosts without Python.
+- **`Runtime.PythonDLL`**: Explicitly tells Python.NET which native CPython DLL to load (`Python\python313.dll` relative to the working directory), preventing Python.NET from searching system `PATH` or failing on hosts without Python.
 - **`PythonEngine.PythonHome`**: Sets `PYTHONHOME` to the local `Python` directory so CPython locates its bundled `Lib/` standard library and `DLLs/` without touching host environment variables.
 - **`PythonEngine.Initialize()`**: Loads `python313.dll` into the current process and starts the embedded CPython interpreter.
-
-#### Step 3: Module Execution & Safe Shutdown ([Program.cs](file:///Users/jithendra/projects/offsec-project/Program.cs#L11-L21))
-```csharp
-        try {
-
-            OSInfo.Run();
-            CredEnum.Run();
-            PuttySessionsEnum.Run();
-            PowershellHistoryEnum.Run();
-
-
-        } finally {
-            PythonEngine.Shutdown();
-        }
-```
-- Runs all four enumeration modules sequentially inside a `try` block.
-- **`finally { PythonEngine.Shutdown(); }`**: Guarantees the embedded Python interpreter releases handles and memory even if an unhandled exception occurs in any module.
+- **`try { run(); } catch { } finally { PythonEngine.Shutdown(); }`**: Runs only the requested module, silently suppresses top-level unhandled exceptions to avoid noisy crash dialogs/stack traces, and guarantees clean CPython teardown.
 
 ---
 
@@ -445,21 +463,91 @@ This module reads the user's persistent PowerShell command history directly from
 
 ---
 
-## 4. OPSEC & Design Notes (Current State Review)
+### 3.6 Module 5: Environment Variables — [Lib/EnvVars.cs](file:///Users/jithendra/projects/offsec-project/Lib/EnvVars.cs)
 
-1. **No Child Process Spawning**: None of the 4 modules shell out to `cmd.exe`, `powershell.exe`, `whoami.exe`, `systeminfo.exe`, `wmic.exe`, `cmdkey.exe`, or `reg.exe`. All operations occur in-process via `.NET` APIs, Win32 P/Invoke (`CredEnumerate`), WMI (`ManagementObjectSearcher`), and embedded CPython (`python313.dll`).
-2. **Embedded Python Usage Distribution**:
-   - Currently, **1 of 4 modules (`OSInfo.cs`)** uses Python (`Py.GIL()`, `Py.CreateScope()`, `scope.Exec()`), while `CredEnum.cs`, `PuttySessions.cs`, and `PowershellHistoryEnum.cs` are implemented in pure C#.
-   - Depending on your exam rubric ("using python wherever feasible, to reduce noise"), you may want to either justify why `CredEnum` (Win32 `advapi32.dll` struct marshaling), `PuttySessions` (`RegistryView.Registry64`), and `PowershellHistory` (`FileShare.ReadWrite`) are cleaner/quieter in C#, or implement/offload parts of the 5th feature (or parsing/formatting) into Python as well.
-3. **Minor Code Observations in Current Files**:
-   - [Lib/OSInfo.cs](file:///Users/jithendra/projects/offsec-project/Lib/OSInfo.cs#L59): `import sys` is imported inside the Python snippet in `OSInfo.cs` but is not used.
-   - [Lib/OSInfo.cs](file:///Users/jithendra/projects/offsec-project/Lib/OSInfo.cs#L80): `'IsVirtualMachine': 'Unknown'` is currently a static placeholder.
-   - [Lib/OSInfo.cs](file:///Users/jithendra/projects/offsec-project/Lib/OSInfo.cs#L49): `os["Caption"]` is dereferenced directly inside `try` after `boot` is parsed on line 46; if `os["Caption"]` were null, the `catch {}` block suppresses the exception and preserves the registry `ProductName`, though `bootTime`/`uptime` wouldn't be updated since they appear on lines 50–51.
-   - No `.csproj` or `.sln` file is currently present in the root directory (build relies on direct `csc` compilation referencing `Python.Runtime.dll`, `System.Management.dll`, etc., or an external project file).
+This module replicates Seatbelt's `EnvironmentVariables` check directly through **embedded Python** (`os.environ`) inside the Python.NET scope instead of spawning `cmd.exe /c set` or `powershell.exe Get-ChildItem Env:`.
+
+#### Step 1: Acquiring the GIL & Creating an Isolated Scope ([Lib/EnvVars.cs](file:///Users/jithendra/projects/offsec-project/Lib/EnvVars.cs#L1-L8))
+```csharp
+using System;
+using Python.Runtime;
+
+public static class EnvVars
+{
+    public static void Run() {
+        using (Py.GIL())
+        using (var scope = Py.CreateScope()) {
+```
+- **`using (Py.GIL())`**: Acquires CPython's Global Interpreter Lock before executing Python code from .NET.
+- **`using (var scope = Py.CreateScope())`**: Isolates the execution namespace (`PyModule`) so `import os` and loop variables (`key`, `value`) remain scoped to this call.
+
+#### Step 2: Enumerating `os.environ` via Embedded Python ([Lib/EnvVars.cs](file:///Users/jithendra/projects/offsec-project/Lib/EnvVars.cs#L10-L16))
+```python
+import os
+
+print('====== EnvironmentVariables ======')
+for key, value in os.environ.items():
+    print(f'{key}={value}')
+```
+- **`scope.Exec(...)`** runs pure Python in-process using Python's standard `os.environ` mapping, which reads the current process's inherited environment block (`USERPROFILE`, `PATH`, `COMPUTERNAME`, `LOGONSERVER`, proxy/API variables, etc.) without invoking any external shell or native binary.
+- Prints the `====== EnvironmentVariables ======` header followed by each `KEY=VALUE` pair.
 
 ---
 
-## 5. Execution Screenshots & 5th Feature *(Pending)*
+## 4. OPSEC & Design Notes
 
-- **Screenshot Placeholder**: *(Attach execution output screenshots here once run on Windows target/VM.)*
-- **5th Seatbelt Feature**: *(To be designed and documented once added.)*
+1. **No Child Process Spawning**: None of the 5 modules shell out to `cmd.exe`, `powershell.exe`, `whoami.exe`, `systeminfo.exe`, `wmic.exe`, `cmdkey.exe`, or `reg.exe`. All operations occur in-process via `.NET` APIs, Win32 P/Invoke (`CredEnumerate`), WMI (`ManagementObjectSearcher`), and embedded CPython (`python313.dll`).
+2. **Selective On-Demand Execution & Lazy Runtime Init**: `Program.cs` dispatches only one requested module per invocation (rather than dumping all 5 checks blindly, which creates excessive registry/file/WMI telemetry at once) and skips Python engine initialization altogether if no valid command is supplied.
+3. **C# vs. Embedded Python Split**:
+   - **2 of 5 modules** use embedded Python (`OSInfo` uses a hybrid C# collection + Python formatting model; `EnvVars` executes entirely in embedded Python via `os.environ`).
+   - **3 of 5 modules** use native .NET / Win32 APIs (`CredEnum` via `advapi32.dll` P/Invoke, `PuttySessionsEnum` via `RegistryView.Registry64`, `PowershellHistoryEnum` via `FileStream` with `FileShare.ReadWrite`) where .NET provides direct, low-noise OS primitives without third-party Python packages like `pywin32`.
+4. **Minor Code Observations**:
+   - [Lib/OSInfo.cs](file:///Users/jithendra/projects/offsec-project/Lib/OSInfo.cs#L59): `import sys` is imported inside the Python snippet in `OSInfo.cs` but is not used.
+   - [Lib/OSInfo.cs](file:///Users/jithendra/projects/offsec-project/Lib/OSInfo.cs#L80): `'IsVirtualMachine': 'Unknown'` is currently a static placeholder.
+   - [Lib/OSInfo.cs](file:///Users/jithendra/projects/offsec-project/Lib/OSInfo.cs#L49): `os["Caption"]` is dereferenced directly inside `try` after `boot` is parsed on line 46; if `os["Caption"]` were null, the `catch {}` block suppresses the exception and preserves the registry `ProductName`, though `bootTime`/`uptime` wouldn't be updated since they appear on lines 50–51.
+   - No `.csproj` or `.sln` file is currently present in the root directory; the binary is compiled directly using the .NET Framework `csc` compiler (C# 5) with explicit assembly references (`/r:Python.Runtime.dll /r:netstandard.dll /r:System.Xml.dll`), as shown in Section 5.
+
+---
+
+## 5. Build & Execution Screenshots
+
+### 5.1 Compilation (`csc`)
+Compiled directly with the .NET Framework Visual C# Compiler (`csc.exe` v4.8.9221.0, C# 5):
+
+```powershell
+csc /r:Python.Runtime.dll /r:netstandard.dll /r:System.Xml.dll Program.cs .\Lib\OSInfo.cs .\Lib\CredEnum.cs .\Lib\PuttySessions.cs .\Lib\EnvVars.cs .\Lib\PowershellHistoryEnum.cs
+```
+
+![Compilation Output](screenshots/compilation.png)
+
+### 5.2 CLI Help / Usage Menu (`.\Program.exe`)
+Invoking `Program.exe` with no arguments (or an unrecognized command) displays available subcommands without initializing the Python runtime:
+
+![CLI Help Menu](screenshots/help-menu.png)
+
+### 5.3 Feature 1 — `OSInfo` (`.\Program.exe OSInfo`)
+Hybrid C# (`Environment`, Registry, WMI) + embedded Python formatting output:
+
+![OSInfo Execution Output](screenshots/feat1-osinfo.png)
+
+### 5.4 Feature 2 — `CredEnum` (`.\Program.exe CredEnum`)
+Windows Credential Manager metadata enumeration via `advapi32.dll` P/Invoke:
+
+![CredEnum Execution Output](screenshots/feat2-cred-enum.png)
+
+### 5.5 Feature 3 — `PuttySessionsEnum` (`.\Program.exe PuttySessionsEnum`)
+Saved PuTTY session enumeration from `HKCU\Software\SimonTatham\PuTTY\Sessions`:
+
+![PuttySessionsEnum Execution Output](screenshots/feat3-putty-sessions.png)
+
+### 5.6 Feature 4 — `PowershellHistoryEnum` (`.\Program.exe PowershellHistoryEnum`)
+PSReadLine `ConsoleHost_history.txt` line-numbered output (head and tail views):
+
+![PowershellHistoryEnum Execution Output (Head)](screenshots/feat4-powershell-history.png)
+
+![PowershellHistoryEnum Execution Output (Tail)](screenshots/feat4-powershell-history-tail.png)
+
+### 5.7 Feature 5 — `EnvVars` (`.\Program.exe EnvVars`)
+Embedded Python (`os.environ`) environment variable enumeration:
+
+![EnvVars Execution Output](screenshots/feat5-env-vars.png)
